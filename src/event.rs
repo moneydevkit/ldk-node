@@ -1222,6 +1222,23 @@ where
 				is_announced,
 				params: _,
 			} => {
+				if !self.config.auto_channel_opens {
+					log_info!(
+						self.logger,
+						"Rejecting inbound channel from peer {}: auto channel opens are disabled",
+						counterparty_node_id,
+					);
+					self.channel_manager
+						.force_close_broadcasting_latest_txn(
+							&temporary_channel_id,
+							&counterparty_node_id,
+							"Channel request rejected".to_string(),
+						)
+						.unwrap_or_else(|e| {
+							log_error!(self.logger, "Failed to reject channel: {:?}", e);
+						});
+					return Ok(());
+				}
 				if is_announced {
 					if let Err(err) = may_announce_channel(&*self.config) {
 						log_error!(self.logger, "Rejecting inbound announced channel from peer {} due to missing configuration: {}", counterparty_node_id, err);

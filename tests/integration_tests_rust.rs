@@ -3185,3 +3185,135 @@ async fn payment_persistence_after_restart() {
 
 	restarted_node_a.stop().unwrap();
 }
+
+// Shutdown gates: with `auto_channel_opens = false` the LSP rejects inbound channel requests and
+// skips LSPS4 JIT opens, but a channel opened through the API still works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn auto_channel_opens_disabled_blocks_inbound_and_lsps4_opens() {
+	let (bitcoind, electrsd) = setup_bitcoind_and_electrsd();
+	let esplora_url = format!("http://{}", electrsd.esplora_url.as_ref().unwrap());
+	let sync_config = EsploraSyncConfig { background_sync_config: None };
+
+	let mut service_config = random_config(true);
+	service_config.node_config.auto_channel_opens = false;
+	setup_builder!(service_builder, service_config.node_config);
+	service_builder.set_chain_source_esplora(esplora_url.clone(), Some(sync_config));
+	service_builder.set_liquidity_provider_lsps4(LSPS4ServiceConfig {
+		min_channel_size_msat: 10_000_000,
+		channel_over_provisioning_ppm: 100_000,
+		forwarding_fee_proportional_millionths: 20_000,
+		channel_size_tiers: vec![],
+		issuer_pubkeys: vec![],
+	});
+	let service_node = service_builder.build().unwrap();
+	service_node.start().unwrap();
+	let service_addr = service_node.listening_addresses().unwrap().first().unwrap().clone();
+
+	let client_config = random_config(true);
+	setup_builder!(client_builder, client_config.node_config);
+	client_builder.set_chain_source_esplora(esplora_url.clone(), Some(sync_config));
+	client_builder.set_liquidity_source_lsps4(service_node.node_id(), service_addr.clone(), None);
+	let client_node = client_builder.build().unwrap();
+	client_node.start().unwrap();
+
+	let payer_config = random_config(true);
+	setup_builder!(payer_builder, payer_config.node_config);
+	payer_builder.set_chain_source_esplora(esplora_url.clone(), Some(sync_config));
+	let payer_node = payer_builder.build().unwrap();
+	payer_node.start().unwrap();
+
+	premine_and_distribute_funds(
+		&bitcoind.client,
+		&electrsd.client,
+		vec![
+			service_node.onchain_payment().new_address().unwrap(),
+			payer_node.onchain_payment().new_address().unwrap(),
+		],
+		Amount::from_sat(10_000_000),
+	)
+	.await;
+	service_node.sync_wallets().unwrap();
+	payer_node.sync_wallets().unwrap();
+
+	// 1. Inbound open payer -> service is rejected.
+	payer_node.open_channel(service_node.node_id(), service_addr.clone(), 1_000_000, None, None).unwrap();
+	match tokio::time::timeout(std::time::Duration::from_secs(30), payer_node.next_event_async())
+		.await
+		.expect("payer got no event for the rejected open")
+	{
+		Event::ChannelClosed { counterparty_node_id, .. } => {
+			assert_eq!(counterparty_node_id, Some(service_node.node_id()));
+			payer_node.event_handled().unwrap();
+		},
+		other => panic!("expected ChannelClosed on payer, got {:?}", other),
+	}
+	assert!(service_node.list_channels().is_empty());
+
+	// 2. A manual open service -> payer still works. Push half so the payer can pay.
+	open_channel_push_amt(
+		&service_node,
+		&payer_node,
+		2_000_000,
+		Some(1_000_000_000),
+		false,
+		&electrsd,
+	)
+	.await;
+	generate_blocks_and_wait(&bitcoind.client, &electrsd.client, 6).await;
+	service_node.sync_wallets().unwrap();
+	payer_node.sync_wallets().unwrap();
+	expect_channel_ready_event!(payer_node, service_node.node_id());
+	expect_channel_ready_event!(service_node, payer_node.node_id());
+
+	// 3. An LSPS4 JIT payment does not make the service open a channel to the client.
+	let desc = Bolt11InvoiceDescription::Direct(Description::new("gate".to_string()).unwrap());
+	let invoice = client_node
+		.bolt11_payment()
+		.receive_via_lsps4_jit_channel(Some(100_000_000), &desc, 1024)
+		.unwrap();
+	payer_node.bolt11_payment().send(&invoice, None).unwrap();
+	tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+	while let Some(e) = service_node.next_event() {
+		assert!(
+			!matches!(e, Event::ChannelPending { .. } | Event::ChannelReady { .. }),
+			"service opened a channel with auto opens disabled: {:?}",
+			e
+		);
+		service_node.event_handled().unwrap();
+	}
+	assert!(client_node.list_channels().is_empty());
+	assert_eq!(service_node.list_channels().len(), 1);
+}
+
+// Shutdown gates: with `peer_allowlist` set, only listed peers stay connected, inbound or outbound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn peer_allowlist_drops_unknown_peers() {
+	let (_bitcoind, electrsd) = setup_bitcoind_and_electrsd();
+	let chain_source = TestChainSource::Esplora(&electrsd);
+
+	let allowed = setup_node(&chain_source, random_config(true), None);
+	let stranger = setup_node(&chain_source, random_config(true), None);
+
+	let mut gated_config = random_config(true);
+	gated_config.node_config.peer_allowlist = Some(vec![allowed.node_id()]);
+	let gated = setup_node(&chain_source, gated_config, None);
+	let gated_addr = gated.listening_addresses().unwrap().first().unwrap().clone();
+
+	let connected = |n: &ldk_node::Node, id| {
+		n.list_peers().iter().any(|p| p.node_id == id && p.is_connected)
+	};
+
+	// Inbound from an allowed peer stays up.
+	allowed.connect(gated.node_id(), gated_addr.clone(), false).unwrap();
+	// Inbound from a stranger is dropped (connect may or may not report it).
+	let _ = stranger.connect(gated.node_id(), gated_addr.clone(), false);
+	// Outbound to a stranger is dropped too.
+	let stranger_addr = stranger.listening_addresses().unwrap().first().unwrap().clone();
+	let _ = gated.connect(stranger.node_id(), stranger_addr, false);
+
+	tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+	assert!(connected(&gated, allowed.node_id()));
+	assert!(connected(&allowed, gated.node_id()));
+	assert!(!connected(&gated, stranger.node_id()));
+	assert!(!connected(&stranger, gated.node_id()));
+}

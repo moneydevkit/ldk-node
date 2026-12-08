@@ -1121,6 +1121,14 @@ where
 				amt_to_forward_msat,
 				channel_count,
 			}) => {
+				if !self.config.auto_channel_opens {
+					log_info!(
+						self.logger,
+						"Skipping LSPS4 channel open to {}: auto channel opens are disabled",
+						their_network_key,
+					);
+					return;
+				}
 				if self.liquidity_manager.lsps4_service_handler().is_none() {
 					log_error!(self.logger, "Failed to handle LSPS4ServiceEvent as LSPS4 liquidity service was not configured.",);
 					return;

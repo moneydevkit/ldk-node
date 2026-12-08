@@ -1811,10 +1811,13 @@ fn build_with_store_internal(
 			let liquidity_source = runtime
 				.block_on(async move { liquidity_source_builder.build().await.map(Arc::new) })?;
 			let custom_message_handler =
-				Arc::new(NodeCustomMessageHandler::new_liquidity(Arc::clone(&liquidity_source)));
+				Arc::new(NodeCustomMessageHandler::new_liquidity(
+					Arc::clone(&liquidity_source),
+					config.peer_allowlist.clone(),
+				));
 			(Some(liquidity_source), custom_message_handler)
 		} else {
-			(None, Arc::new(NodeCustomMessageHandler::new_ignoring()))
+			(None, Arc::new(NodeCustomMessageHandler::new_ignoring(config.peer_allowlist.clone())))
 		};
 
 	let msg_handler = match gossip_source.as_gossip_sync() {

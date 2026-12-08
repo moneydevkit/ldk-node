@@ -22,20 +22,28 @@ pub(crate) enum NodeCustomMessageHandler<L: Deref + Clone>
 where
 	L::Target: Logger,
 {
-	Ignoring,
-	Liquidity { liquidity_source: Arc<LiquiditySource<L>> },
+	Ignoring { peer_allowlist: Option<Vec<PublicKey>> },
+	Liquidity { liquidity_source: Arc<LiquiditySource<L>>, peer_allowlist: Option<Vec<PublicKey>> },
 }
 
 impl<L: Deref + Clone> NodeCustomMessageHandler<L>
 where
 	L::Target: Logger,
 {
-	pub(crate) fn new_liquidity(liquidity_source: Arc<LiquiditySource<L>>) -> Self {
-		Self::Liquidity { liquidity_source }
+	pub(crate) fn new_liquidity(
+		liquidity_source: Arc<LiquiditySource<L>>, peer_allowlist: Option<Vec<PublicKey>>,
+	) -> Self {
+		Self::Liquidity { liquidity_source, peer_allowlist }
 	}
 
-	pub(crate) fn new_ignoring() -> Self {
-		Self::Ignoring
+	pub(crate) fn new_ignoring(peer_allowlist: Option<Vec<PublicKey>>) -> Self {
+		Self::Ignoring { peer_allowlist }
+	}
+
+	/// `None` allows every peer. `Some(list)` allows only the peers in `list`.
+	fn peer_allowed(&self, node_id: &PublicKey) -> bool {
+		let (Self::Ignoring { peer_allowlist } | Self::Liquidity { peer_allowlist, .. }) = self;
+		peer_allowlist.as_ref().map_or(true, |list| list.contains(node_id))
 	}
 }
 
@@ -49,7 +57,7 @@ where
 		&self, message_type: u16, buffer: &mut RD,
 	) -> Result<Option<Self::CustomMessage>, lightning::ln::msgs::DecodeError> {
 		match self {
-			Self::Ignoring => Ok(None),
+			Self::Ignoring { .. } => Ok(None),
 			Self::Liquidity { liquidity_source, .. } => {
 				liquidity_source.liquidity_manager().read(message_type, buffer)
 			},
@@ -65,7 +73,7 @@ where
 		&self, msg: Self::CustomMessage, sender_node_id: PublicKey,
 	) -> Result<(), lightning::ln::msgs::LightningError> {
 		match self {
-			Self::Ignoring => Ok(()), // Should be unreachable!() as the reader will return `None`
+			Self::Ignoring { .. } => Ok(()), // Should be unreachable!() as the reader will return `None`
 			Self::Liquidity { liquidity_source, .. } => {
 				liquidity_source.liquidity_manager().handle_custom_message(msg, sender_node_id)
 			},
@@ -74,7 +82,7 @@ where
 
 	fn get_and_clear_pending_msg(&self) -> Vec<(PublicKey, Self::CustomMessage)> {
 		match self {
-			Self::Ignoring => Vec::new(),
+			Self::Ignoring { .. } => Vec::new(),
 			Self::Liquidity { liquidity_source, .. } => {
 				liquidity_source.liquidity_manager().get_and_clear_pending_msg()
 			},
@@ -83,7 +91,7 @@ where
 
 	fn provided_node_features(&self) -> NodeFeatures {
 		match self {
-			Self::Ignoring => NodeFeatures::empty(),
+			Self::Ignoring { .. } => NodeFeatures::empty(),
 			Self::Liquidity { liquidity_source, .. } => {
 				liquidity_source.liquidity_manager().provided_node_features()
 			},
@@ -92,7 +100,7 @@ where
 
 	fn provided_init_features(&self, their_node_id: PublicKey) -> InitFeatures {
 		match self {
-			Self::Ignoring => InitFeatures::empty(),
+			Self::Ignoring { .. } => InitFeatures::empty(),
 			Self::Liquidity { liquidity_source, .. } => {
 				liquidity_source.liquidity_manager().provided_init_features(their_node_id)
 			},
@@ -102,8 +110,12 @@ where
 	fn peer_connected(
 		&self, their_node_id: PublicKey, msg: &lightning::ln::msgs::Init, inbound: bool,
 	) -> Result<(), ()> {
+		// Returning `Err` makes the `PeerManager` drop the connection.
+		if !self.peer_allowed(&their_node_id) {
+			return Err(());
+		}
 		match self {
-			Self::Ignoring => Ok(()),
+			Self::Ignoring { .. } => Ok(()),
 			Self::Liquidity { liquidity_source, .. } => {
 				liquidity_source.liquidity_manager().peer_connected(their_node_id, msg, inbound)
 			},
@@ -112,7 +124,7 @@ where
 
 	fn peer_disconnected(&self, their_node_id: PublicKey) {
 		match self {
-			Self::Ignoring => {},
+			Self::Ignoring { .. } => {},
 			Self::Liquidity { liquidity_source, .. } => {
 				liquidity_source.liquidity_manager().peer_disconnected(their_node_id)
 			},

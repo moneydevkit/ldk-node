@@ -121,6 +121,8 @@ pub(crate) const EXTERNAL_PATHFINDING_SCORES_SYNC_TIMEOUT_SECS: u64 = 5;
 /// | `anchor_channels_config`               | Some(..)           |
 /// | `route_parameters`                   | None               |
 /// | `inbound_splice_minimum_depth`         | Some(6)            |
+/// | `auto_channel_opens`                   | true               |
+/// | `peer_allowlist`                       | None               |
 ///
 /// See [`AnchorChannelsConfig`] and [`RouteParametersConfig`] for more information regarding their
 /// respective default values.
@@ -200,6 +202,19 @@ pub struct Config {
 	/// If set to `None`, counterparty-initiated splices inherit the channel's `minimum_depth`,
 	/// which is `0` for 0-conf channels.
 	pub inbound_splice_minimum_depth: Option<u32>,
+	/// Whether channels may be opened without an explicit API call.
+	///
+	/// If `false`, inbound channel requests are rejected and LSPS4 JIT channel opens are skipped.
+	/// Channels opened via [`Node::open_channel`] and friends are not affected.
+	///
+	/// [`Node::open_channel`]: crate::Node::open_channel
+	pub auto_channel_opens: bool,
+	/// If set, only these peers may connect (inbound or outbound). Connections from any other
+	/// peer are dropped right after the `init` handshake. `None` allows every peer.
+	///
+	/// Channels with a disallowed peer stay open and are still watched on chain, but cannot be
+	/// used or closed cooperatively.
+	pub peer_allowlist: Option<Vec<PublicKey>>,
 }
 
 impl Default for Config {
@@ -215,6 +230,8 @@ impl Default for Config {
 			route_parameters: None,
 			node_alias: None,
 			inbound_splice_minimum_depth: Some(6),
+			auto_channel_opens: true,
+			peer_allowlist: None,
 		}
 	}
 }
