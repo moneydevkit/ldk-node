@@ -1749,6 +1749,9 @@ fn build_with_store_internal(
 		},
 	};
 
+	let peer_allowlist: crate::message_handler::PeerAllowlist = Arc::new(std::sync::RwLock::new(
+		config.peer_allowlist.as_ref().map(|l| l.iter().copied().collect()),
+	));
 	let (liquidity_source, custom_message_handler) =
 		if let Some(lsc) = liquidity_source_config.as_ref() {
 			let mut liquidity_source_builder = LiquiditySourceBuilder::new(
@@ -1810,14 +1813,13 @@ fn build_with_store_internal(
 
 			let liquidity_source = runtime
 				.block_on(async move { liquidity_source_builder.build().await.map(Arc::new) })?;
-			let custom_message_handler =
-				Arc::new(NodeCustomMessageHandler::new_liquidity(
-					Arc::clone(&liquidity_source),
-					config.peer_allowlist.clone(),
-				));
+			let custom_message_handler = Arc::new(NodeCustomMessageHandler::new_liquidity(
+				Arc::clone(&liquidity_source),
+				Arc::clone(&peer_allowlist),
+			));
 			(Some(liquidity_source), custom_message_handler)
 		} else {
-			(None, Arc::new(NodeCustomMessageHandler::new_ignoring(config.peer_allowlist.clone())))
+			(None, Arc::new(NodeCustomMessageHandler::new_ignoring(Arc::clone(&peer_allowlist))))
 		};
 
 	let msg_handler = match gossip_source.as_gossip_sync() {
@@ -1927,6 +1929,7 @@ fn build_with_store_internal(
 	let pathfinding_scores_sync_url = pathfinding_scores_sync_config.map(|c| c.url.clone());
 
 	Ok(Node {
+		peer_allowlist,
 		runtime,
 		stop_sender,
 		background_processor_stop_sender,

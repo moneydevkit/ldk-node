@@ -5,8 +5,9 @@
 // http://opensource.org/licenses/MIT>, at your option. You may not use this file except in
 // accordance with one or both of these licenses.
 
+use std::collections::HashSet;
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use bitcoin::secp256k1::PublicKey;
 use lightning::ln::peer_handler::CustomMessageHandler;
@@ -18,12 +19,16 @@ use lightning_types::features::{InitFeatures, NodeFeatures};
 
 use crate::liquidity::LiquiditySource;
 
+/// Peers allowed to connect. `None` allows every peer. Shared with [`crate::Node`] so it can be
+/// changed at runtime.
+pub(crate) type PeerAllowlist = Arc<RwLock<Option<HashSet<PublicKey>>>>;
+
 pub(crate) enum NodeCustomMessageHandler<L: Deref + Clone>
 where
 	L::Target: Logger,
 {
-	Ignoring { peer_allowlist: Option<Vec<PublicKey>> },
-	Liquidity { liquidity_source: Arc<LiquiditySource<L>>, peer_allowlist: Option<Vec<PublicKey>> },
+	Ignoring { peer_allowlist: PeerAllowlist },
+	Liquidity { liquidity_source: Arc<LiquiditySource<L>>, peer_allowlist: PeerAllowlist },
 }
 
 impl<L: Deref + Clone> NodeCustomMessageHandler<L>
@@ -31,19 +36,19 @@ where
 	L::Target: Logger,
 {
 	pub(crate) fn new_liquidity(
-		liquidity_source: Arc<LiquiditySource<L>>, peer_allowlist: Option<Vec<PublicKey>>,
+		liquidity_source: Arc<LiquiditySource<L>>, peer_allowlist: PeerAllowlist,
 	) -> Self {
 		Self::Liquidity { liquidity_source, peer_allowlist }
 	}
 
-	pub(crate) fn new_ignoring(peer_allowlist: Option<Vec<PublicKey>>) -> Self {
+	pub(crate) fn new_ignoring(peer_allowlist: PeerAllowlist) -> Self {
 		Self::Ignoring { peer_allowlist }
 	}
 
 	/// `None` allows every peer. `Some(list)` allows only the peers in `list`.
 	fn peer_allowed(&self, node_id: &PublicKey) -> bool {
 		let (Self::Ignoring { peer_allowlist } | Self::Liquidity { peer_allowlist, .. }) = self;
-		peer_allowlist.as_ref().map_or(true, |list| list.contains(node_id))
+		peer_allowlist.read().unwrap().as_ref().map_or(true, |list| list.contains(node_id))
 	}
 }
 

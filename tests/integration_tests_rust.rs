@@ -3236,7 +3236,9 @@ async fn auto_channel_opens_disabled_blocks_inbound_and_lsps4_opens() {
 	payer_node.sync_wallets().unwrap();
 
 	// 1. Inbound open payer -> service is rejected.
-	payer_node.open_channel(service_node.node_id(), service_addr.clone(), 1_000_000, None, None).unwrap();
+	payer_node
+		.open_channel(service_node.node_id(), service_addr.clone(), 1_000_000, None, None)
+		.unwrap();
 	match tokio::time::timeout(std::time::Duration::from_secs(30), payer_node.next_event_async())
 		.await
 		.expect("payer got no event for the rejected open")
@@ -3299,9 +3301,8 @@ async fn peer_allowlist_drops_unknown_peers() {
 	let gated = setup_node(&chain_source, gated_config, None);
 	let gated_addr = gated.listening_addresses().unwrap().first().unwrap().clone();
 
-	let connected = |n: &ldk_node::Node, id| {
-		n.list_peers().iter().any(|p| p.node_id == id && p.is_connected)
-	};
+	let connected =
+		|n: &ldk_node::Node, id| n.list_peers().iter().any(|p| p.node_id == id && p.is_connected);
 
 	// Inbound from an allowed peer stays up.
 	allowed.connect(gated.node_id(), gated_addr.clone(), false).unwrap();
@@ -3316,4 +3317,23 @@ async fn peer_allowlist_drops_unknown_peers() {
 	assert!(connected(&allowed, gated.node_id()));
 	assert!(!connected(&gated, stranger.node_id()));
 	assert!(!connected(&stranger, gated.node_id()));
+
+	// Allowing the stranger at runtime lets it connect.
+	gated.set_peer_allowlist(Some(vec![allowed.node_id(), stranger.node_id()]));
+	assert_eq!(gated.peer_allowlist().map(|l| l.len()), Some(2));
+	stranger.connect(gated.node_id(), gated_addr.clone(), false).unwrap();
+	tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+	assert!(connected(&gated, stranger.node_id()));
+
+	// Removing a connected peer drops it at once.
+	gated.set_peer_allowlist(Some(vec![stranger.node_id()]));
+	tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+	assert!(!connected(&gated, allowed.node_id()));
+	assert!(connected(&gated, stranger.node_id()));
+
+	// None allows everyone again.
+	gated.set_peer_allowlist(None);
+	allowed.connect(gated.node_id(), gated_addr, false).unwrap();
+	tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+	assert!(connected(&gated, allowed.node_id()));
 }

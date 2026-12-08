@@ -194,6 +194,7 @@ uniffi::include_scaffolding!("ldk_node");
 ///
 /// Needs to be initialized and instantiated through [`Builder::build`].
 pub struct Node {
+	peer_allowlist: crate::message_handler::PeerAllowlist,
 	runtime: Arc<Runtime>,
 	stop_sender: tokio::sync::watch::Sender<()>,
 	background_processor_stop_sender: tokio::sync::watch::Sender<()>,
@@ -1108,6 +1109,35 @@ impl Node {
 
 		self.peer_manager.disconnect_by_node_id(counterparty_node_id);
 		Ok(())
+	}
+
+	/// Returns the peers allowed to connect, or `None` if every peer is allowed.
+	///
+	/// Starts as [`Config::peer_allowlist`].
+	pub fn peer_allowlist(&self) -> Option<Vec<PublicKey>> {
+		self.peer_allowlist.read().unwrap().as_ref().map(|l| l.iter().copied().collect())
+	}
+
+	/// Replaces the peer allowlist. `None` allows every peer.
+	///
+	/// Connected peers that are no longer allowed are disconnected. The change is not persisted:
+	/// on restart the list is [`Config::peer_allowlist`] again.
+	pub fn set_peer_allowlist(&self, allowlist: Option<Vec<PublicKey>>) {
+		let allowlist: Option<std::collections::HashSet<PublicKey>> =
+			allowlist.map(|l| l.into_iter().collect());
+		*self.peer_allowlist.write().unwrap() = allowlist.clone();
+		if let Some(allowed) = allowlist {
+			for peer in self.peer_manager.list_peers() {
+				if !allowed.contains(&peer.counterparty_node_id) {
+					log_info!(
+						self.logger,
+						"Disconnecting peer {}: not in peer allowlist",
+						peer.counterparty_node_id
+					);
+					self.peer_manager.disconnect_by_node_id(peer.counterparty_node_id);
+				}
+			}
+		}
 	}
 
 	fn open_channel_inner(
