@@ -13,7 +13,10 @@ use tokio::sync::{mpsc, Mutex, MutexGuard};
 
 use crate::logger::{log_error, LdkLogger};
 
-const BCAST_PACKAGE_QUEUE_SIZE: usize = 50;
+// An LSP re-broadcasts every pending claim of every closed channel each cycle, and `try_send`
+// silently drops packages once the queue is full. 50 (sized for a single-user node) overflowed
+// with ~50 closed channels. Upstream went to 256 (#992) and later to an unbounded queue.
+const BCAST_PACKAGE_QUEUE_SIZE: usize = 4096;
 
 pub(crate) struct TransactionBroadcaster<L: Deref>
 where
